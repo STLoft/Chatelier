@@ -53,7 +53,7 @@ const VERTEX_NANO_BANANA_3 = 'gemini-nano-banana-3';
 const VERTEX_MODEL_OPTIONS = [
     { id: VERTEX_DEFAULT_MODEL, label: 'gemini-3.1-flash-image (기본)' },
     { id: 'gemini-3.1-flash-image-preview', label: 'gemini-3.1-flash-image-preview' },
-    { id: VERTEX_NANO_BANANA_3, label: 'gemini-nano-banana-3 · Nano Banana 3 (서비스 계정 필요)' },
+    { id: VERTEX_NANO_BANANA_3, label: 'gemini-nano-banana-3 · Nano Banana 3 (global 전용)' },
 ];
 const VERTEX_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,99}$/i;
 const VERTEX_CUSTOM_VALUE = '__custom__';
@@ -81,6 +81,7 @@ const DEFAULTS = {
     vertexAuth: 'express', // express = API key entered here; profile = key stored in a SillyTavern connection profile
     vertexProfileId: '',
     vertexApiKey: '',
+    vertexExpressProjectId: '', // optional: Express key + project ID uses projects/<id>/locations/global
     vertexModel: VERTEX_DEFAULT_MODEL,
     useChatAvatars: true,
     insertWidthPercent: 70,
@@ -150,6 +151,7 @@ function normalizeSettings(raw) {
     out.vertexModel = VERTEX_MODEL_RE.test(String(out.vertexModel || '')) ? String(out.vertexModel) : VERTEX_DEFAULT_MODEL;
     if (!['express', 'profile'].includes(out.vertexAuth)) out.vertexAuth = 'express';
     out.vertexProfileId = String(out.vertexProfileId || '');
+    out.vertexExpressProjectId = String(out.vertexExpressProjectId || '').trim();
     out.useChatAvatars = out.useChatAvatars !== false;
     out.insertWidthPercent = Math.max(10, Math.min(100, Number(out.insertWidthPercent) || 70));
     out.rangeStart = Number.isInteger(out.rangeStart) ? out.rangeStart : null;
@@ -1112,7 +1114,10 @@ function renderSettings() {
                     <label>Express API Key
                         <input id="cxi-vertex-key" type="password" value="${esc(settings.vertexApiKey || '')}" placeholder="AIza...">
                     </label>
-                    <p class="cxi-small cxi-muted">Vertex Express 엔드포인트를 사용하므로 프로젝트 ID가 필요하지 않습니다. Nano Banana 3는 Express 키를 지원하지 않습니다.</p>
+                    <label>프로젝트 ID (선택)
+                        <input id="cxi-vertex-project" type="text" value="${esc(settings.vertexExpressProjectId || '')}" placeholder="비우면 Express 엔드포인트" autocomplete="off">
+                    </label>
+                    <p class="cxi-small cxi-muted">프로젝트 ID를 넣으면 global 지역으로 보냅니다. Nano Banana 3처럼 global 전용 모델은 프로젝트 ID가 필요합니다.</p>
                 </div>
                 <div class="${settings.vertexAuth === 'profile' ? '' : 'cxi-hidden'}">
                     <label>Vertex 연결 프로필
@@ -1121,7 +1126,7 @@ function renderSettings() {
                             ${vertexProfiles.map(p => `<option value="${esc(p.id)}" ${settings.vertexProfileId === p.id ? 'selected' : ''}>${esc(p.name || p.id)}</option>`).join('')}
                         </select>
                     </label>
-                    <p class="cxi-small cxi-muted">프로필에 저장된 키로 Chatelier-Bridge 서버가 요청합니다. 서비스 계정 키는 global 지역으로 보내며, Nano Banana 3는 서비스 계정 키가 필요합니다. 프로필의 모델과 관계없이 아래 이미지 모델을 사용합니다.</p>
+                    <p class="cxi-small cxi-muted">프로필에 저장된 키로 Chatelier-Bridge 서버가 요청합니다. 서비스 계정 키, 또는 SillyTavern API 연결에 Express 프로젝트 ID가 있는 Express 키는 global 지역으로 보냅니다(현재 프로젝트 ID: ${esc(sillyTavernVertexProjectId() || '없음')}). 프로필의 모델과 관계없이 아래 이미지 모델을 사용합니다.</p>
                 </div>
                 <label class="cxi-field-label" for="cxi-vertex-model">이미지 모델</label>
                 <div class="cxi-preset-row">
@@ -1317,6 +1322,12 @@ function captureSettingsDraft() {
     settings.vertexApiKey = String(document.getElementById('cxi-vertex-key')?.value || '').trim();
     const vertexAuth = document.getElementById('cxi-vertex-auth')?.value;
     if (vertexAuth) settings.vertexAuth = vertexAuth === 'profile' ? 'profile' : 'express';
+    const vertexProject = document.getElementById('cxi-vertex-project');
+    if (vertexProject) {
+        const value = vertexProject.value.trim();
+        if (!value || VERTEX_PROJECT_RE.test(value)) settings.vertexExpressProjectId = value;
+        else toast('warning', 'Vertex 프로젝트 ID 형식이 올바르지 않아 저장하지 않았습니다.');
+    }
     const vertexProfile = document.getElementById('cxi-vertex-profile');
     if (vertexProfile) settings.vertexProfileId = vertexProfile.value;
     const vertexModel = document.getElementById('cxi-vertex-model')?.value;
@@ -1966,9 +1977,24 @@ function engineName() {
     return (settings?.engine || 'codex') === 'vertex' ? 'Vertex' : 'Codex CLI';
 }
 
+const VERTEX_PROJECT_RE = /^[a-z0-9][a-z0-9-]{3,62}$/i;
+
 function vertexEndpoint(model, method = 'generateContent') {
     const key = encodeURIComponent(String(settings.vertexApiKey || '').trim());
-    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:${method}?key=${key}`;
+    const target = `publishers/google/models/${encodeURIComponent(model)}:${method}?key=${key}`;
+    const project = settings.vertexExpressProjectId;
+    return project
+        ? `https://aiplatform.googleapis.com/v1/projects/${encodeURIComponent(project)}/locations/global/${target}`
+        : `https://aiplatform.googleapis.com/v1/${target}`;
+}
+
+// Project ID SillyTavern keeps for Vertex Express (API Connections -> Vertex AI -> Express mode).
+function sillyTavernVertexProjectId() {
+    try {
+        return String(getContext().chatCompletionSettings?.vertexai_express_project_id || '').trim();
+    } catch (_) {
+        return '';
+    }
 }
 
 function vertexImageConfig(model) {
@@ -2002,6 +2028,7 @@ function vertexImageConfig(model) {
 
 function vertexAuthLabel(auth) {
     if (auth === 'service_account') return '서비스 계정 (global)';
+    if (auth === 'express_project') return 'Express 키 + 프로젝트 (global)';
     if (auth === 'express') return settings.vertexAuth === 'profile' ? '연결 프로필 Express 키' : 'Express';
     return 'Vertex';
 }
@@ -2026,7 +2053,7 @@ async function vertexRequest(model, method, body, signal) {
         try {
             json = await apiFetch('/vertex/request', {
                 method: 'POST',
-                body: JSON.stringify({ secretId, model, method, contents: body.contents, generationConfig: body.generationConfig }),
+                body: JSON.stringify({ secretId, projectId: sillyTavernVertexProjectId(), model, method, contents: body.contents, generationConfig: body.generationConfig }),
                 signal,
             });
         } catch (error) {
@@ -2049,7 +2076,7 @@ async function vertexRequest(model, method, body, signal) {
         signal,
     });
     const data = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, data, model, auth: 'express' };
+    return { ok: response.ok, status: response.status, data, model, auth: settings.vertexExpressProjectId ? 'express_project' : 'express' };
 }
 
 // A model that is 404 under its GA name is retried once as "<model>-preview".
@@ -2067,7 +2094,7 @@ async function vertexRequestWithFallback(model, method, body, signal) {
 function vertexErrorMessage(result) {
     const message = result.data?.error?.message || `Vertex HTTP ${result.status}`;
     if (result.status === 404 && result.auth === 'express') {
-        return `${message}\n\nExpress 키로는 이 모델을 쓸 수 없을 수 있습니다. 인증 방식을 'SillyTavern 연결 프로필의 키 사용'으로 바꾸고 서비스 계정 프로필을 선택해 보세요.`;
+        return `${message}\n\n프로젝트 ID 없는 Express 요청은 global 전용 모델(Nano Banana 3 등)을 찾지 못합니다. 프로젝트 ID를 넣거나 서비스 계정 연결 프로필을 사용하세요.`;
     }
     return message;
 }
