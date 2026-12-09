@@ -139,7 +139,22 @@ Codex CLI 내부 처리를 사용한다면 `{scene}`을 권장합니다. 내부 
 
 ## Vertex AI 사용
 
-설정의 엔진을 **Vertex AI**로 변경하고 본인의 **Express API Key**를 입력합니다. Vertex AI를 사용해도 생성 이미지 보관과 기록 기능을 위해 **Chatelier-Bridge가 필요합니다.** Codex CLI 설치·로그인은 Codex CLI 엔진을 사용할 때 필요합니다.
+설정의 엔진을 **Vertex AI**로 변경하고 인증 방식을 고릅니다. Vertex AI를 사용해도 생성 이미지 보관과 기록 기능을 위해 **Chatelier-Bridge가 필요합니다.** Codex CLI 설치·로그인은 Codex CLI 엔진을 사용할 때 필요합니다.
+
+| 인증 방식 | 사용 방법 | 요청 경로 |
+| --- | --- | --- |
+| Express API Key 직접 입력 | 본인의 Express API Key 입력 | 브라우저 → Vertex Express |
+| SillyTavern 연결 프로필의 키 사용 | API 연결에서 Vertex AI 키를 저장한 연결 프로필 선택 | Chatelier-Bridge → Vertex |
+
+연결 프로필 방식은 프로필에 지정된 키를 서버에서 읽어 사용하며, 키가 브라우저로 전달되지 않습니다. 서비스 계정 키(Full 모드)는 `global` 지역으로, Express 키는 Express 엔드포인트로 요청합니다. 프로필의 채팅 모델과 관계없이 Chatelier 설정의 **이미지 모델**을 사용합니다. Chatelier-Bridge 1.2.0 이상이 필요합니다.
+
+이미지 모델은 목록에서 고르거나 **직접 입력**으로 모델 ID를 넣을 수 있습니다. 모델이 404를 반환하면 이름 뒤에 `-preview`를 붙여 한 번 더 시도합니다.
+
+| 모델 | 비고 |
+| --- | --- |
+| `gemini-3.1-flash-image` | 기본값 |
+| `gemini-3.1-flash-image-preview` | |
+| `gemini-nano-banana-3` | Nano Banana 3. `global` 지역 전용이며 Express 키를 지원하지 않으므로 서비스 계정 연결 프로필이 필요합니다. |
 
 API 키는 사용자별 SillyTavern 확장 설정에 저장됩니다. 프리셋 공유 파일에는 포함되지 않습니다.
 

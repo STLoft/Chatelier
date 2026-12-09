@@ -3,7 +3,7 @@ import { DEFAULT_PRESETS, normalizePresets, uniquePresetName, parsePresetBundle,
 const EXT_KEY = 'codexImage';
 const API_BASE = '/api/plugins/codex-image';
 const HISTORY_MAX = 20;
-const CLIENT_VERSION = '1.1.0';
+const CLIENT_VERSION = '1.2.0';
 
 let connectionManagerService = null;
 let connectionManagerLoadError = null;
@@ -49,8 +49,14 @@ const REFINE_SOLO = [
 ].join('\n');
 
 const VERTEX_DEFAULT_MODEL = 'gemini-3.1-flash-image';
-const VERTEX_PREVIEW_MODEL = 'gemini-3.1-flash-image-preview';
-const VERTEX_MODELS = [VERTEX_DEFAULT_MODEL, VERTEX_PREVIEW_MODEL];
+const VERTEX_NANO_BANANA_3 = 'gemini-nano-banana-3';
+const VERTEX_MODEL_OPTIONS = [
+    { id: VERTEX_DEFAULT_MODEL, label: 'gemini-3.1-flash-image (기본)' },
+    { id: 'gemini-3.1-flash-image-preview', label: 'gemini-3.1-flash-image-preview' },
+    { id: VERTEX_NANO_BANANA_3, label: 'gemini-nano-banana-3 · Nano Banana 3 (서비스 계정 필요)' },
+];
+const VERTEX_MODEL_RE = /^[a-z0-9][a-z0-9._-]{0,99}$/i;
+const VERTEX_CUSTOM_VALUE = '__custom__';
 
 const VERTEX_REF_LABELS = {
     char: 'Reference image: main character. Preserve this character identity, face, hairstyle, body design, and distinctive visual features when the character appears.',
@@ -72,6 +78,8 @@ const DEFAULTS = {
     engine: 'codex',
     codexModel: '',
     refSource: 'chat',
+    vertexAuth: 'express', // express = API key entered here; profile = key stored in a SillyTavern connection profile
+    vertexProfileId: '',
     vertexApiKey: '',
     vertexModel: VERTEX_DEFAULT_MODEL,
     useChatAvatars: true,
@@ -139,7 +147,9 @@ function normalizeSettings(raw) {
     if (!['chat', 'upload', 'none'].includes(out.refSource)) out.refSource = out.useChatAvatars === false ? 'upload' : 'chat';
     delete out.vertexProjectId;
     out.vertexApiKey = String(out.vertexApiKey || '');
-    out.vertexModel = VERTEX_MODELS.includes(out.vertexModel) ? out.vertexModel : VERTEX_DEFAULT_MODEL;
+    out.vertexModel = VERTEX_MODEL_RE.test(String(out.vertexModel || '')) ? String(out.vertexModel) : VERTEX_DEFAULT_MODEL;
+    if (!['express', 'profile'].includes(out.vertexAuth)) out.vertexAuth = 'express';
+    out.vertexProfileId = String(out.vertexProfileId || '');
     out.useChatAvatars = out.useChatAvatars !== false;
     out.insertWidthPercent = Math.max(10, Math.min(100, Number(out.insertWidthPercent) || 70));
     out.rangeStart = Number.isInteger(out.rangeStart) ? out.rangeStart : null;
@@ -1066,6 +1076,8 @@ function renderSettings() {
     const content = contentEl();
     if (!content) throw new Error('#cxi-content \uac00 \uc5c6\uc2b5\ub2c8\ub2e4.');
     const profiles = profileList;
+    const vertexProfiles = profileList.filter(p => p.api === 'vertexai');
+    const vertexCustom = !VERTEX_MODEL_OPTIONS.some(m => m.id === settings.vertexModel);
     const refs = settings.refImages || {};
     content.innerHTML = `
         <section class="cxi-section cxi-status-row">
@@ -1078,7 +1090,7 @@ function renderSettings() {
             <label>이미지 엔진
                 <select id="cxi-engine">
                     <option value="codex" ${settings.engine !== 'vertex' ? 'selected' : ''}>Codex CLI (ChatGPT 로그인)</option>
-                    <option value="vertex" ${settings.engine === 'vertex' ? 'selected' : ''}>Vertex AI (Express Key)</option>
+                    <option value="vertex" ${settings.engine === 'vertex' ? 'selected' : ''}>Vertex AI</option>
                 </select>
             </label>
             <div class="${settings.engine === 'vertex' ? 'cxi-hidden' : ''}">
@@ -1090,11 +1102,36 @@ function renderSettings() {
                 <p id="cxi-codex-model-message" class="cxi-small cxi-muted"></p>
             </div>
             <div id="cxi-vertex-box" class="${settings.engine === 'vertex' ? '' : 'cxi-hidden'}">
-                <label>Express API Key
-                    <input id="cxi-vertex-key" type="password" value="${esc(settings.vertexApiKey || '')}" placeholder="AIza...">
+                <label>인증 방식
+                    <select id="cxi-vertex-auth">
+                        <option value="express" ${settings.vertexAuth !== 'profile' ? 'selected' : ''}>Express API Key 직접 입력</option>
+                        <option value="profile" ${settings.vertexAuth === 'profile' ? 'selected' : ''}>SillyTavern 연결 프로필의 키 사용</option>
+                    </select>
                 </label>
-                <p class="cxi-small cxi-muted">Vertex Express 엔드포인트를 사용하므로 프로젝트 ID가 필요하지 않습니다.</p>
-                <p class="cxi-small cxi-muted">모델: ${esc(settings.vertexModel || VERTEX_DEFAULT_MODEL)}${settings.vertexModel === VERTEX_PREVIEW_MODEL ? ' (preview로 자동 전환됨)' : ''}</p>
+                <div class="${settings.vertexAuth === 'profile' ? 'cxi-hidden' : ''}">
+                    <label>Express API Key
+                        <input id="cxi-vertex-key" type="password" value="${esc(settings.vertexApiKey || '')}" placeholder="AIza...">
+                    </label>
+                    <p class="cxi-small cxi-muted">Vertex Express 엔드포인트를 사용하므로 프로젝트 ID가 필요하지 않습니다. Nano Banana 3는 Express 키를 지원하지 않습니다.</p>
+                </div>
+                <div class="${settings.vertexAuth === 'profile' ? '' : 'cxi-hidden'}">
+                    <label>Vertex 연결 프로필
+                        <select id="cxi-vertex-profile">
+                            <option value="">프로필 선택</option>
+                            ${vertexProfiles.map(p => `<option value="${esc(p.id)}" ${settings.vertexProfileId === p.id ? 'selected' : ''}>${esc(p.name || p.id)}</option>`).join('')}
+                        </select>
+                    </label>
+                    <p class="cxi-small cxi-muted">프로필에 저장된 키로 Chatelier-Bridge 서버가 요청합니다. 서비스 계정 키는 global 지역으로 보내며, Nano Banana 3는 서비스 계정 키가 필요합니다. 프로필의 모델과 관계없이 아래 이미지 모델을 사용합니다.</p>
+                </div>
+                <label class="cxi-field-label" for="cxi-vertex-model">이미지 모델</label>
+                <div class="cxi-preset-row">
+                    <select id="cxi-vertex-model">
+                        ${VERTEX_MODEL_OPTIONS.map(m => `<option value="${esc(m.id)}" ${!vertexCustom && settings.vertexModel === m.id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
+                        <option value="${VERTEX_CUSTOM_VALUE}" ${vertexCustom ? 'selected' : ''}>직접 입력…</option>
+                    </select>
+                    <input id="cxi-vertex-model-custom" class="${vertexCustom ? '' : 'cxi-hidden'}" type="text" value="${vertexCustom ? esc(settings.vertexModel) : ''}" placeholder="모델 ID (예: gemini-nano-banana-2.1)" aria-label="Vertex 모델 ID">
+                </div>
+                <p class="cxi-small cxi-muted">모델이 404이면 이름 뒤에 -preview를 붙여 한 번 더 시도합니다.</p>
             </div>
             <label>샷 모드
                 <select id="cxi-mode">
@@ -1191,6 +1228,39 @@ function renderSettings() {
         await saveSettings();
         renderSettings();
     });
+    document.getElementById('cxi-vertex-auth')?.addEventListener('change', async () => {
+        captureSettingsDraft();
+        codexStatus = null;
+        await saveSettings();
+        renderSettings();
+    });
+    document.getElementById('cxi-vertex-profile')?.addEventListener('change', async () => {
+        captureSettingsDraft();
+        codexStatus = null;
+        await saveSettings();
+    });
+    document.getElementById('cxi-vertex-model')?.addEventListener('change', async event => {
+        const custom = event.target.value === VERTEX_CUSTOM_VALUE;
+        const input = document.getElementById('cxi-vertex-model-custom');
+        input?.classList.toggle('cxi-hidden', !custom);
+        if (custom) {
+            input?.focus();
+            return;
+        }
+        settings.vertexModel = event.target.value;
+        codexStatus = null;
+        await saveSettings();
+    });
+    document.getElementById('cxi-vertex-model-custom')?.addEventListener('change', async event => {
+        const value = event.target.value.trim();
+        if (!VERTEX_MODEL_RE.test(value)) {
+            toast('warning', 'Vertex 모델 ID는 영문·숫자·점·하이픈만 쓸 수 있습니다.');
+            return;
+        }
+        settings.vertexModel = value;
+        codexStatus = null;
+        await saveSettings();
+    });
     document.getElementById('cxi-refresh-status').addEventListener('click', () => {
         saveSettingsFromUi().then(() => (settings.engine === 'vertex' ? refreshVertexStatus() : refreshCodexStatus(true)));
     });
@@ -1245,6 +1315,15 @@ function captureSettingsDraft() {
     settings.codexModel = document.getElementById(customCodexModel ? 'cxi-codex-model-custom' : 'cxi-codex-model')?.value.trim() || '';
     settings.refSource = document.getElementById('cxi-ref-source')?.value || 'chat';
     settings.vertexApiKey = String(document.getElementById('cxi-vertex-key')?.value || '').trim();
+    const vertexAuth = document.getElementById('cxi-vertex-auth')?.value;
+    if (vertexAuth) settings.vertexAuth = vertexAuth === 'profile' ? 'profile' : 'express';
+    const vertexProfile = document.getElementById('cxi-vertex-profile');
+    if (vertexProfile) settings.vertexProfileId = vertexProfile.value;
+    const vertexModel = document.getElementById('cxi-vertex-model')?.value;
+    const vertexModelId = vertexModel === VERTEX_CUSTOM_VALUE
+        ? String(document.getElementById('cxi-vertex-model-custom')?.value || '').trim()
+        : vertexModel;
+    if (vertexModelId && VERTEX_MODEL_RE.test(vertexModelId)) settings.vertexModel = vertexModelId;
 
     settings.insertWidthPercent = Math.max(10, Math.min(100, Number(document.getElementById('cxi-insert-width')?.value) || 70));
     settings.profileMaxTokens = Math.max(128, Math.min(2000, Number(document.getElementById('cxi-profile-tokens').value) || 700));
@@ -1252,33 +1331,13 @@ function captureSettingsDraft() {
 
 async function refreshVertexStatus() {
     const model = settings.vertexModel || VERTEX_DEFAULT_MODEL;
-    if (!String(settings.vertexApiKey || '').trim()) {
-        codexStatus = { engine: 'vertex', available: false, error: 'Express API Key\ub97c \uc785\ub825\ud558\uc138\uc694.' };
-        renderSettings();
-        return codexStatus;
-    }
-
-    const probe = async name => {
-        const response = await fetch(vertexEndpoint(name, 'countTokens'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'connection test' }] }] }),
-        });
-        return { response, data: await response.json().catch(() => ({})), model: name };
-    };
-
     try {
-        let result = await probe(model);
-        if (!result.response.ok && result.response.status === 404 && model === 'gemini-3.1-flash-image') {
-            result = await probe('gemini-3.1-flash-image-preview');
-            if (result.response.ok) {
-                settings.vertexModel = VERTEX_PREVIEW_MODEL;
-                await saveSettings();
-            }
-        }
-        codexStatus = result.response.ok
-            ? { engine: 'vertex', available: true, version: `${result.model} \u00b7 Express` }
-            : { engine: 'vertex', available: false, error: result.data?.error?.message || `HTTP ${result.response.status}` };
+        const { result } = await vertexRequestWithFallback(model, 'countTokens', {
+            contents: [{ role: 'user', parts: [{ text: 'connection test' }] }],
+        });
+        codexStatus = result.ok
+            ? { engine: 'vertex', available: true, version: `${result.model} \u00b7 ${vertexAuthLabel(result.auth)}` }
+            : { engine: 'vertex', available: false, error: vertexErrorMessage(result) };
     } catch (error) {
         codexStatus = { engine: 'vertex', available: false, error: error?.message || String(error) };
     }
@@ -1941,15 +2000,76 @@ function vertexImageConfig(model) {
     return { config, warnings };
 }
 
-async function vertexCall(model, parts, generationConfig, signal) {
-    const response = await fetch(vertexEndpoint(model), {
+function vertexAuthLabel(auth) {
+    if (auth === 'service_account') return '서비스 계정 (global)';
+    if (auth === 'express') return settings.vertexAuth === 'profile' ? '연결 프로필 Express 키' : 'Express';
+    return 'Vertex';
+}
+
+async function vertexProfileSecretId() {
+    if (!settings.vertexProfileId) throw new Error('설정에서 Vertex 연결 프로필을 선택하세요.');
+    let profile = profileList.find(p => p.id === settings.vertexProfileId);
+    if (!profile) {
+        const service = await getConnectionManagerService();
+        try { profile = service?.getProfile(settings.vertexProfileId); } catch (_) { profile = null; }
+    }
+    if (!profile) throw new Error('선택한 Vertex 연결 프로필을 찾지 못했습니다. 설정에서 다시 선택하세요.');
+    if (profile.api !== 'vertexai') throw new Error(`연결 프로필 "${profile.name || profile.id}"는 Vertex AI 프로필이 아닙니다.`);
+    return profile['secret-id'] || '';
+}
+
+// Returns { ok, status, data, model, auth } for either auth mode.
+async function vertexRequest(model, method, body, signal) {
+    if (settings.vertexAuth === 'profile') {
+        const secretId = await vertexProfileSecretId();
+        let json;
+        try {
+            json = await apiFetch('/vertex/request', {
+                method: 'POST',
+                body: JSON.stringify({ secretId, model, method, contents: body.contents, generationConfig: body.generationConfig }),
+                signal,
+            });
+        } catch (error) {
+            if (/Chatelier-Bridge가 설치/.test(error?.message || '')) {
+                throw new Error('연결 프로필 방식은 Chatelier-Bridge 1.2.0 이상이 필요합니다. Bridge를 업데이트하고 SillyTavern 서버를 재시작하세요.');
+            }
+            throw error;
+        }
+        const status = Number(json.status) || 0;
+        return { ok: status >= 200 && status < 300, status, data: json.data || {}, model, auth: json.auth };
+    }
+
+    if (!String(settings.vertexApiKey || '').trim()) throw new Error('Vertex Express API Key를 입력하세요.');
+    const payload = { contents: body.contents };
+    if (method === 'generateContent' && body.generationConfig) payload.generationConfig = body.generationConfig;
+    const response = await fetch(vertexEndpoint(model, method), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig }),
+        body: JSON.stringify(payload),
         signal,
     });
     const data = await response.json().catch(() => ({}));
-    return { response, data, model };
+    return { ok: response.ok, status: response.status, data, model, auth: 'express' };
+}
+
+// A model that is 404 under its GA name is retried once as "<model>-preview".
+// The original error is kept when the retry also fails.
+async function vertexRequestWithFallback(model, method, body, signal) {
+    const result = await vertexRequest(model, method, body, signal);
+    if (result.ok || result.status !== 404 || /-preview$/.test(model)) return { result, fellBack: false };
+    const retry = await vertexRequest(`${model}-preview`, method, body, signal);
+    if (!retry.ok) return { result, fellBack: false };
+    settings.vertexModel = retry.model;
+    await saveSettings();
+    return { result: retry, fellBack: true };
+}
+
+function vertexErrorMessage(result) {
+    const message = result.data?.error?.message || `Vertex HTTP ${result.status}`;
+    if (result.status === 404 && result.auth === 'express') {
+        return `${message}\n\nExpress 키로는 이 모델을 쓸 수 없을 수 있습니다. 인증 방식을 'SillyTavern 연결 프로필의 키 사용'으로 바꾸고 서비스 계정 프로필을 선택해 보세요.`;
+    }
+    return message;
 }
 
 async function storeImage(dataUrl) {
@@ -1964,8 +2084,6 @@ async function storeImage(dataUrl) {
 }
 
 async function generateWithVertex(prompt, refs, signal) {
-    if (!String(settings.vertexApiKey || '').trim()) throw new Error('Vertex Express API Key\ub97c \uc785\ub825\ud558\uc138\uc694.');
-
     const startedAt = Date.now();
     const parts = [];
     for (const ref of refs) {
@@ -1989,18 +2107,12 @@ async function generateWithVertex(prompt, refs, signal) {
     const generationConfig = { responseModalities: ['TEXT', 'IMAGE'] };
     if (Object.keys(config).length) generationConfig.imageConfig = config;
 
-    let result = await vertexCall(selected, parts, generationConfig, signal);
-    if (!result.response.ok && result.response.status === 404 && selected === VERTEX_DEFAULT_MODEL) {
-        warnings.push('Gemini 3.1 Flash Image 404 \u2192 Preview \ubaa8\ub378\ub85c \uc790\ub3d9 \uc7ac\uc2dc\ub3c4\ud588\uc2b5\ub2c8\ub2e4.');
-        result = await vertexCall(VERTEX_PREVIEW_MODEL, parts, generationConfig, signal);
-        if (result.response.ok) {
-            settings.vertexModel = 'gemini-3.1-flash-image-preview';
-            await saveSettings();
-        }
-    }
-    if (!result.response.ok) {
-        throw new Error(result.data?.error?.message || `Vertex HTTP ${result.response.status}`);
-    }
+    const { result, fellBack } = await vertexRequestWithFallback(selected, 'generateContent', {
+        contents: [{ role: 'user', parts }],
+        generationConfig,
+    }, signal);
+    if (fellBack) warnings.push(`${selected} 404 \u2192 ${result.model}\ub85c \uc790\ub3d9 \uc7ac\uc2dc\ub3c4\ud588\uc2b5\ub2c8\ub2e4.`);
+    if (!result.ok) throw new Error(vertexErrorMessage(result));
 
     const outParts = result.data?.candidates?.[0]?.content?.parts || [];
     const imagePart = outParts.find(part => part?.inlineData?.data);
