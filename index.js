@@ -78,10 +78,7 @@ const DEFAULTS = {
     engine: 'codex',
     codexModel: '',
     refSource: 'chat',
-    vertexAuth: 'express', // express = API key entered here; profile = key stored in a SillyTavern connection profile
-    vertexProfileId: '',
-    vertexApiKey: '',
-    vertexExpressProjectId: '', // optional: Express key + project ID uses projects/<id>/locations/global
+    vertexProfileId: '', // SillyTavern connection profile whose stored Vertex key Chatelier-Bridge uses
     vertexModel: VERTEX_DEFAULT_MODEL,
     useChatAvatars: true,
     insertWidthPercent: 70,
@@ -146,12 +143,13 @@ function normalizeSettings(raw) {
     if (!['codex', 'vertex'].includes(out.engine)) out.engine = 'codex';
     out.codexModel = typeof out.codexModel === 'string' ? out.codexModel.trim() : '';
     if (!['chat', 'upload', 'none'].includes(out.refSource)) out.refSource = out.useChatAvatars === false ? 'upload' : 'chat';
+    // Vertex keys now come only from SillyTavern connection profiles; drop the old copies.
     delete out.vertexProjectId;
-    out.vertexApiKey = String(out.vertexApiKey || '');
+    delete out.vertexApiKey;
+    delete out.vertexAuth;
+    delete out.vertexExpressProjectId;
     out.vertexModel = VERTEX_MODEL_RE.test(String(out.vertexModel || '')) ? String(out.vertexModel) : VERTEX_DEFAULT_MODEL;
-    if (!['express', 'profile'].includes(out.vertexAuth)) out.vertexAuth = 'express';
     out.vertexProfileId = String(out.vertexProfileId || '');
-    out.vertexExpressProjectId = String(out.vertexExpressProjectId || '').trim();
     out.useChatAvatars = out.useChatAvatars !== false;
     out.insertWidthPercent = Math.max(10, Math.min(100, Number(out.insertWidthPercent) || 70));
     out.rangeStart = Number.isInteger(out.rangeStart) ? out.rangeStart : null;
@@ -1104,30 +1102,10 @@ function renderSettings() {
                 <p id="cxi-codex-model-message" class="cxi-small cxi-muted"></p>
             </div>
             <div id="cxi-vertex-box" class="${settings.engine === 'vertex' ? '' : 'cxi-hidden'}">
-                <label>인증 방식
-                    <select id="cxi-vertex-auth">
-                        <option value="express" ${settings.vertexAuth !== 'profile' ? 'selected' : ''}>Express API Key 직접 입력</option>
-                        <option value="profile" ${settings.vertexAuth === 'profile' ? 'selected' : ''}>SillyTavern 연결 프로필의 키 사용</option>
-                    </select>
+                <label>Vertex 연결 프로필
+                    <select id="cxi-vertex-profile">${profileOptions(vertexProfiles, settings.vertexProfileId, false)}</select>
                 </label>
-                <div class="${settings.vertexAuth === 'profile' ? 'cxi-hidden' : ''}">
-                    <label>Express API Key
-                        <input id="cxi-vertex-key" type="password" value="${esc(settings.vertexApiKey || '')}" placeholder="AIza...">
-                    </label>
-                    <label>프로젝트 ID (선택)
-                        <input id="cxi-vertex-project" type="text" value="${esc(settings.vertexExpressProjectId || '')}" placeholder="비우면 Express 엔드포인트" autocomplete="off">
-                    </label>
-                    <p class="cxi-small cxi-muted">프로젝트 ID를 넣으면 global 지역으로 보냅니다. Nano Banana 3처럼 global 전용 모델은 프로젝트 ID가 필요합니다.</p>
-                </div>
-                <div class="${settings.vertexAuth === 'profile' ? '' : 'cxi-hidden'}">
-                    <label>Vertex 연결 프로필
-                        <select id="cxi-vertex-profile">
-                            <option value="">프로필 선택</option>
-                            ${vertexProfiles.map(p => `<option value="${esc(p.id)}" ${settings.vertexProfileId === p.id ? 'selected' : ''}>${esc(p.name || p.id)}</option>`).join('')}
-                        </select>
-                    </label>
-                    <p class="cxi-small cxi-muted">프로필에 저장된 키로 Chatelier-Bridge 서버가 요청합니다. 서비스 계정 키, 또는 SillyTavern API 연결에 Express 프로젝트 ID가 있는 Express 키는 global 지역으로 보냅니다(현재 프로젝트 ID: ${esc(sillyTavernVertexProjectId() || '없음')}). 프로필의 모델과 관계없이 아래 이미지 모델을 사용합니다.</p>
-                </div>
+                <p class="cxi-small cxi-muted">SillyTavern API 연결에 저장된 Vertex 키를 Chatelier-Bridge 서버가 사용합니다. 서비스 계정 키, 또는 Express 프로젝트 ID(현재: ${esc(sillyTavernVertexProjectId() || '없음')})가 있는 Express 키는 global 지역으로 보냅니다. 프로필의 모델과 관계없이 아래 이미지 모델을 사용합니다.</p>
                 <label class="cxi-field-label" for="cxi-vertex-model">이미지 모델</label>
                 <div class="cxi-preset-row">
                     <select id="cxi-vertex-model">
@@ -1152,10 +1130,7 @@ function renderSettings() {
             </label>
             <div id="cxi-profile-wrap" class="${settings.refineMode === 'profile' ? '' : 'cxi-hidden'}">
                 <label>Connection Profile
-                    <select id="cxi-profile">
-                        <option value="">프로필 선택</option>
-                        ${profiles.map(p => `<option value="${esc(p.id)}" ${settings.connectionProfileId === p.id ? 'selected' : ''}>${esc(p.name || p.id)}${p.model ? ` · ${esc(p.model)}` : ''}</option>`).join('')}
-                    </select>
+                    <select id="cxi-profile">${profileOptions(profiles, settings.connectionProfileId, true)}</select>
                 </label>
                 <p class="cxi-small cxi-muted">현재 메인 채팅 프로필을 바꾸지 않고 이 요청만 선택한 Connection Profile로 보냅니다.</p>
             </div>
@@ -1233,16 +1208,10 @@ function renderSettings() {
         await saveSettings();
         renderSettings();
     });
-    document.getElementById('cxi-vertex-auth')?.addEventListener('change', async () => {
-        captureSettingsDraft();
-        codexStatus = null;
-        await saveSettings();
-        renderSettings();
-    });
     document.getElementById('cxi-vertex-profile')?.addEventListener('change', async () => {
         captureSettingsDraft();
-        codexStatus = null;
         await saveSettings();
+        refreshVertexStatus();
     });
     document.getElementById('cxi-vertex-model')?.addEventListener('change', async event => {
         const custom = event.target.value === VERTEX_CUSTOM_VALUE;
@@ -1319,15 +1288,6 @@ function captureSettingsDraft() {
     settings.engine = document.getElementById('cxi-engine')?.value === 'vertex' ? 'vertex' : 'codex';
     settings.codexModel = document.getElementById(customCodexModel ? 'cxi-codex-model-custom' : 'cxi-codex-model')?.value.trim() || '';
     settings.refSource = document.getElementById('cxi-ref-source')?.value || 'chat';
-    settings.vertexApiKey = String(document.getElementById('cxi-vertex-key')?.value || '').trim();
-    const vertexAuth = document.getElementById('cxi-vertex-auth')?.value;
-    if (vertexAuth) settings.vertexAuth = vertexAuth === 'profile' ? 'profile' : 'express';
-    const vertexProject = document.getElementById('cxi-vertex-project');
-    if (vertexProject) {
-        const value = vertexProject.value.trim();
-        if (!value || VERTEX_PROJECT_RE.test(value)) settings.vertexExpressProjectId = value;
-        else toast('warning', 'Vertex 프로젝트 ID 형식이 올바르지 않아 저장하지 않았습니다.');
-    }
     const vertexProfile = document.getElementById('cxi-vertex-profile');
     if (vertexProfile) settings.vertexProfileId = vertexProfile.value;
     const vertexModel = document.getElementById('cxi-vertex-model')?.value;
@@ -1414,6 +1374,19 @@ async function refreshProfiles() {
         profileList = [];
         console.info('[Chatelier] Connection Manager profiles unavailable:', error.message);
     }
+    fillProfileSelects();
+}
+
+function profileOptions(profiles, selectedId, withModel) {
+    return '<option value="">프로필 선택</option>' + profiles.map(p => `<option value="${esc(p.id)}" ${selectedId === p.id ? 'selected' : ''}>${esc(p.name || p.id)}${withModel && p.model ? ` · ${esc(p.model)}` : ''}</option>`).join('');
+}
+
+// The settings view can render before the profile list loads; refill its selects in place.
+function fillProfileSelects() {
+    const refine = document.getElementById('cxi-profile');
+    if (refine) refine.innerHTML = profileOptions(profileList, refine.value || settings.connectionProfileId, true);
+    const vertex = document.getElementById('cxi-vertex-profile');
+    if (vertex) vertex.innerHTML = profileOptions(profileList.filter(p => p.api === 'vertexai'), vertex.value || settings.vertexProfileId, false);
 }
 
 function getLastAiMessage() {
@@ -1977,17 +1950,6 @@ function engineName() {
     return (settings?.engine || 'codex') === 'vertex' ? 'Vertex' : 'Codex CLI';
 }
 
-const VERTEX_PROJECT_RE = /^[a-z0-9][a-z0-9-]{3,62}$/i;
-
-function vertexEndpoint(model, method = 'generateContent') {
-    const key = encodeURIComponent(String(settings.vertexApiKey || '').trim());
-    const target = `publishers/google/models/${encodeURIComponent(model)}:${method}?key=${key}`;
-    const project = settings.vertexExpressProjectId;
-    return project
-        ? `https://aiplatform.googleapis.com/v1/projects/${encodeURIComponent(project)}/locations/global/${target}`
-        : `https://aiplatform.googleapis.com/v1/${target}`;
-}
-
 // Project ID SillyTavern keeps for Vertex Express (API Connections -> Vertex AI -> Express mode).
 function sillyTavernVertexProjectId() {
     try {
@@ -2029,7 +1991,7 @@ function vertexImageConfig(model) {
 function vertexAuthLabel(auth) {
     if (auth === 'service_account') return '서비스 계정 (global)';
     if (auth === 'express_project') return 'Express 키 + 프로젝트 (global)';
-    if (auth === 'express') return settings.vertexAuth === 'profile' ? '연결 프로필 Express 키' : 'Express';
+    if (auth === 'express') return 'Express';
     return 'Vertex';
 }
 
@@ -2045,38 +2007,25 @@ async function vertexProfileSecretId() {
     return profile['secret-id'] || '';
 }
 
-// Returns { ok, status, data, model, auth } for either auth mode.
+// Sends the request through Chatelier-Bridge with the selected profile's stored key.
+// Returns { ok, status, data, model, auth }.
 async function vertexRequest(model, method, body, signal) {
-    if (settings.vertexAuth === 'profile') {
-        const secretId = await vertexProfileSecretId();
-        let json;
-        try {
-            json = await apiFetch('/vertex/request', {
-                method: 'POST',
-                body: JSON.stringify({ secretId, projectId: sillyTavernVertexProjectId(), model, method, contents: body.contents, generationConfig: body.generationConfig }),
-                signal,
-            });
-        } catch (error) {
-            if (/Chatelier-Bridge가 설치/.test(error?.message || '')) {
-                throw new Error('연결 프로필 방식은 Chatelier-Bridge 1.2.0 이상이 필요합니다. Bridge를 업데이트하고 SillyTavern 서버를 재시작하세요.');
-            }
-            throw error;
+    const secretId = await vertexProfileSecretId();
+    let json;
+    try {
+        json = await apiFetch('/vertex/request', {
+            method: 'POST',
+            body: JSON.stringify({ secretId, projectId: sillyTavernVertexProjectId(), model, method, contents: body.contents, generationConfig: body.generationConfig }),
+            signal,
+        });
+    } catch (error) {
+        if (/Chatelier-Bridge가 설치/.test(error?.message || '')) {
+            throw new Error('Vertex 엔진은 Chatelier-Bridge 1.2.0 이상이 필요합니다. Bridge를 업데이트하고 SillyTavern 서버를 재시작하세요.');
         }
-        const status = Number(json.status) || 0;
-        return { ok: status >= 200 && status < 300, status, data: json.data || {}, model, auth: json.auth };
+        throw error;
     }
-
-    if (!String(settings.vertexApiKey || '').trim()) throw new Error('Vertex Express API Key를 입력하세요.');
-    const payload = { contents: body.contents };
-    if (method === 'generateContent' && body.generationConfig) payload.generationConfig = body.generationConfig;
-    const response = await fetch(vertexEndpoint(model, method), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal,
-    });
-    const data = await response.json().catch(() => ({}));
-    return { ok: response.ok, status: response.status, data, model, auth: settings.vertexExpressProjectId ? 'express_project' : 'express' };
+    const status = Number(json.status) || 0;
+    return { ok: status >= 200 && status < 300, status, data: json.data || {}, model, auth: json.auth };
 }
 
 // A model that is 404 under its GA name is retried once as "<model>-preview".
@@ -2094,7 +2043,7 @@ async function vertexRequestWithFallback(model, method, body, signal) {
 function vertexErrorMessage(result) {
     const message = result.data?.error?.message || `Vertex HTTP ${result.status}`;
     if (result.status === 404 && result.auth === 'express') {
-        return `${message}\n\n프로젝트 ID 없는 Express 요청은 global 전용 모델(Nano Banana 3 등)을 찾지 못합니다. 프로젝트 ID를 넣거나 서비스 계정 연결 프로필을 사용하세요.`;
+        return `${message}\n\n프로젝트 ID 없는 Express 요청은 global 전용 모델(Nano Banana 3 등)을 찾지 못합니다. SillyTavern API 연결의 Vertex Express 프로젝트 ID를 입력하거나 서비스 계정 프로필을 선택하세요.`;
     }
     return message;
 }
